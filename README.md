@@ -202,3 +202,19 @@ tests/       — pytest-тесты
 - [x] **Безопасность** — `.env` в `.gitignore`, `.env.example` без ключей
 - [x] **Типизация** — type hints везде, Python 3.10+
 - [x] **Запуск** — `uvicorn main:app --reload`
+
+## Скриншоты
+
+![](images/0_zapusk_0.png)
+![](images/0_zapusk_1.png)
+![](images/0_zapusk_2.png)
+![](images/1_health_0.png)
+![](images/2_Swagger%20UI_0.png)
+![](images/3_validaciya_0.png)
+![](images/4_cache_0.png)
+![](images/5_0.png)
+![](images/5_1.png)
+![](images/6_0.png)
+![](images/7_0.png)
+![](images/8_0.png)
+![](images/9_0.png)
