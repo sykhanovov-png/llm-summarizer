@@ -4,19 +4,32 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import threading
 import time
+from collections import OrderedDict
+from typing import TypedDict
 
+from config.settings import get_settings
 from llm.client import LLMError, summarize_with_llm
 
 logger = logging.getLogger(__name__)
 
-# In-memory cache: sha256(text) -> (summary: str, expire_at: float)
-_cache: dict[str, tuple[str, float]] = {}
 
-FALLBACK_MESSAGE: str = (
-    "The summarization service is temporarily unavailable. "
-    "Please try again later."
-)
+class SummarizeResult(TypedDict):
+    """Result of the summarization pipeline."""
+
+    summary: str
+    cached: bool
+    fallback: bool
+
+
+# In-memory cache: sha256(text) -> (summary: str, expire_at: float).
+# Ordered by insertion/access order to support LRU-style eviction.
+_cache: OrderedDict[str, tuple[str, float]] = OrderedDict()
+# Guards access to the cache across worker threads.
+_cache_lock = threading.Lock()
+
+FALLBACK_MESSAGE: str = "Сервис суммаризации временно недоступен. Пожалуйста, попробуйте позже."
 
 MAX_SUMMARY_LENGTH: int = 2000
 
@@ -32,26 +45,43 @@ def _get_cache(key: str) -> str | None:
     Returns:
         The cached summary string, or None if not found/expired.
     """
-    entry = _cache.get(key)
-    if entry is None:
-        logger.info("Cache miss (key not found)")
-        return None
+    with _cache_lock:
+        entry = _cache.get(key)
+        if entry is None:
+            logger.info("Cache miss (key not found)")
+            return None
 
-    summary, expire_at = entry
-    if time.time() > expire_at:
-        logger.info("Cache miss (expired)")
-        del _cache[key]
-        return None
+        summary, expire_at = entry
+        if time.time() > expire_at:
+            logger.info("Cache miss (expired)")
+            del _cache[key]
+            return None
 
-    logger.info("Cache hit")
-    return summary
+        # Mark as recently used for LRU eviction.
+        _cache.move_to_end(key)
+        logger.info("Cache hit")
+        return summary
 
 
 def _set_cache(key: str, summary: str, ttl: int) -> None:
     """Store a summary in the cache with the given TTL in seconds."""
-    expire_at = time.time() + ttl
-    _cache[key] = (summary, expire_at)
-    logger.info("Cache set (key=%s, ttl=%d)", key[:8], ttl)
+    with _cache_lock:
+        expire_at = time.time() + ttl
+        _cache[key] = (summary, expire_at)
+        _cache.move_to_end(key)
+
+        max_size = get_settings().cache_max_size
+        while len(_cache) > max_size:
+            evicted_key, _ = _cache.popitem(last=False)
+            logger.info("Cache evicted oldest entry (key=%s)", evicted_key[:8])
+
+        logger.info("Cache set (key=%s, ttl=%d)", key[:8], ttl)
+
+
+def clear_cache() -> None:
+    """Remove all entries from the in-memory cache (useful for tests)."""
+    with _cache_lock:
+        _cache.clear()
 
 
 def _postprocess(text: str) -> str:
@@ -62,7 +92,7 @@ def _postprocess(text: str) -> str:
     return result
 
 
-def summarize(text: str, ttl: int = 300) -> dict:
+def summarize(text: str, ttl: int = 300) -> SummarizeResult:
     """Orchestrate the summarization pipeline.
 
     Pipeline: cache lookup → LLM call → post-processing → cache write.

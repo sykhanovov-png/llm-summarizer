@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from unittest.mock import patch
 
+import pytest
 from fastapi.testclient import TestClient
 
+from llm.client import LLMError
 from main import app
+from services.summarize_service import FALLBACK_MESSAGE, clear_cache
 
 client = TestClient(app)
 
@@ -21,6 +25,16 @@ LONG_TEXT: str = (
 
 SHORT_TEXT: str = "Корот"
 
+MOCK_SUMMARY: str = "- Point 1\n- Point 2\n- Point 3"
+
+
+@pytest.fixture(autouse=True)
+def _clear_cache_between_tests() -> Iterator[None]:
+    """Ensure the global cache does not leak state between tests."""
+    clear_cache()
+    yield
+    clear_cache()
+
 
 class TestSummarizeEndpoint:
     """Tests for POST /summarize endpoint."""
@@ -29,7 +43,7 @@ class TestSummarizeEndpoint:
         """Valid request returns 200 with a summary."""
         with patch(
             "services.summarize_service.summarize_with_llm",
-            return_value="- Point 1\n- Point 2\n- Point 3",
+            return_value=MOCK_SUMMARY,
         ):
             response = client.post(
                 "/summarize",
@@ -82,54 +96,44 @@ class TestSummarizeEndpoint:
 
         assert response.status_code == 422
 
+    def test_too_long_text_returns_422(self) -> None:
+        """Text longer than 10000 characters returns 422."""
+        response = client.post(
+            "/summarize",
+            json={"text": "a" * 10001},
+        )
+
+        assert response.status_code == 422
+
     def test_repeated_request_returns_cached(self) -> None:
-        """Repeated request with the same text returns cached=True."""
-        mock_result = "- Summary point 1\n- Summary point 2\n- Summary point 3"
-
-        call_count = 0
-
-        def mock_summarize(text: str, ttl: int = 300) -> dict:
-            nonlocal call_count
-            call_count += 1
-            if call_count == 1:
-                return {"summary": mock_result, "cached": False, "fallback": False}
-            return {"summary": mock_result, "cached": True, "fallback": False}
-
+        """Repeated request with the same text is served from the real cache."""
         with patch(
-            "api.routes.summarize",
-            side_effect=mock_summarize,
-        ):
-            # First request
-            response1 = client.post(
-                "/summarize",
-                json={"text": LONG_TEXT},
-            )
+            "services.summarize_service.summarize_with_llm",
+            return_value=MOCK_SUMMARY,
+        ) as mock_llm:
+            # First request — cache miss, LLM is called.
+            response1 = client.post("/summarize", json={"text": LONG_TEXT})
             assert response1.status_code == 200
             data1 = response1.json()
             assert data1["cached"] is False
             assert data1["fallback"] is False
 
-            # Second request (same text)
-            response2 = client.post(
-                "/summarize",
-                json={"text": LONG_TEXT},
-            )
+            # Second request (same text) — served from cache.
+            response2 = client.post("/summarize", json={"text": LONG_TEXT})
             assert response2.status_code == 200
             data2 = response2.json()
             assert data2["cached"] is True
             assert data2["fallback"] is False
             assert data2["summary"] == data1["summary"]
 
+        # The LLM must be called only once thanks to the cache.
+        assert mock_llm.call_count == 1
+
     def test_fallback_returns_correct_message(self) -> None:
-        """LLM error returns fallback message with fallback=True."""
-        from services.summarize_service import FALLBACK_MESSAGE
-
-        def mock_summarize_error(text: str, ttl: int = 300) -> dict:
-            return {"summary": FALLBACK_MESSAGE, "cached": False, "fallback": True}
-
+        """LLM error returns the fallback message with fallback=True."""
         with patch(
-            "api.routes.summarize",
-            side_effect=mock_summarize_error,
+            "services.summarize_service.summarize_with_llm",
+            side_effect=LLMError("LLM is down"),
         ):
             response = client.post(
                 "/summarize",

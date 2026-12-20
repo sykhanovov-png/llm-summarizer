@@ -21,7 +21,7 @@ cp .env.example .env
 
 # 3. Заполните LLM_API_KEY в .env
 #    - GIGACHAT_USE_OAUTH=true
-#    - LLM_BASE_URL = https://gigachat.devices.aisber.sberdevices.ru/api/v1
+#    - LLM_BASE_URL = https://gigachat.devices.sberbank.ru/api/v1
 
 # 4. Запустите сервер
 uvicorn main:app --reload
@@ -87,14 +87,24 @@ curl http://localhost:8000/health
 | Переменная | По умолчанию | Описание |
 |---|---|---|
 | `LLM_API_KEY` | (пусто) | API-ключ для аутентификации |
-| `LLM_BASE_URL` | `https://gigachat.devices.aisber.sberdevices.ru/api/v1` | Базовый URL GigaChat API |
-| `LLM_MODEL` | `gigachat` | Имя модели |
+| `LLM_BASE_URL` | `https://gigachat.devices.sberbank.ru/api/v1` | Базовый URL GigaChat API |
+| `LLM_MODEL` | `GigaChat` | Имя модели (GigaChat, GigaChat-Plus, GigaChat-Pro, GigaChat-Max) |
 | `LLM_TIMEOUT` | `30` | Таймаут запроса (сек) |
 | `GIGACHAT_USE_OAUTH` | `false` | Включить GigaChat OAuth-режим |
-| `GIGACHAT_TOKEN_URL` | `https://ngw.ru/ssoaas/api/v1/auth` | URL для получения OAuth-токена |
-| `GIGACHAT_SCOPE` | `PERS:BASICS` | Область действия токена |
+| `GIGACHAT_TOKEN_URL` | `https://ngw.devices.sberbank.ru:9443/api/v2/oauth` | URL для получения OAuth-токена |
+| `GIGACHAT_SCOPE` | `GIGACHAT_API_PERS` | Область действия токена |
+| `GIGACHAT_CLIENT_ID` | (пусто) | Client ID для HTTP Basic OAuth (опционально) |
+| `GIGACHAT_CLIENT_SECRET` | (пусто) | Client Secret для HTTP Basic OAuth (опционально) |
 | `CACHE_TTL_SECONDS` | `300` | Время жизни кэша (сек) |
+| `CACHE_MAX_SIZE` | `1000` | Максимум записей в in-memory кэше |
 | `LOG_LEVEL` | `INFO` | Уровень логирования |
+
+### Локальные переопределения (`local.env`)
+
+Помимо `.env`, приложение загружает файл `local.env` (если он существует) —
+значения из него имеют **приоритет** над `.env`. Это позволяет локально
+скорректировать параметры (например, `LLM_BASE_URL` и `LLM_MODEL`) без правки
+основного `.env`. Если значения в `local.env` больше не нужны — удалите файл.
 
 ## Настройка GigaChat
 
@@ -104,16 +114,43 @@ curl http://localhost:8000/health
 ```env
 LLM_API_KEY=ваш_ключ
 GIGACHAT_USE_OAUTH=true
-LLM_BASE_URL=https://gigachat.devices.aisber.sberdevices.ru/api/v1
-LLM_MODEL=gigachat
+LLM_BASE_URL=https://gigachat.devices.sberbank.ru/api/v1
+LLM_MODEL=GigaChat
 ```
 
-3. Сервис автоматически получит OAuth-токен и кэширует его до истечения срока.
+3. Сервис автоматически получит OAuth-токен и кэширует его до истечения срока
+   (с запасом 60 секунд). Запрос токена выполняется потокобезопасно.
+
+При использовании официального GigaChat OAuth задайте также client credentials —
+тогда токен будет запрашиваться через HTTP Basic auth (`base64(client_id:client_secret)`),
+тело запроса отправляется как `application/x-www-form-urlencoded`, а в заголовки
+добавляется `RqUID`:
+
+```env
+GIGACHAT_CLIENT_ID=ваш_client_id
+GIGACHAT_CLIENT_SECRET=ваш_client_secret
+GIGACHAT_SCOPE=GIGACHAT_API_PERS
+```
+
+Если credentials не заданы, в заголовке `Authorization` отправляется `Bearer <LLM_API_KEY>`
+(режим совместимости с кастомными прокси).
 
 ## Тесты
 
 ```bash
+# Установите dev-зависимости (pytest, ruff) и запустите тесты
+pip install -r requirements-dev.txt
 pytest tests/ -v
+```
+
+Рекомендуется использовать локальное виртуальное окружение `.venv` — его
+автоматически подхватывает IDE (VS Code / Pylance), а путь к нему закреплён в
+`pyrightconfig.json`:
+
+```bash
+python3 -m venv --system-site-packages .venv
+.venv/bin/pip install -r requirements-dev.txt
+.venv/bin/python -m pytest tests/ -v
 ```
 
 ## Архитектура
@@ -156,14 +193,12 @@ tests/       — pytest-тесты
 - [x] **API (FastAPI)** — эндпоинт `POST /summarize`, валидация (10–10000 символов), возврат 422 при ошибке
 - [x] **Выходной JSON** — `summary`, `cached`, `fallback`
 - [x] **LLM-модуль** — httpx с таймаутом, system+user промпт, обработка таймаутов и HTTP-ошибок, кастомное исключение `LLMError`
-- [x] **GigaChat OAuth** — автоматическое получение и кэширование токена
-- [x] **Бизнес-логика** — кэш в памяти (SHA-256, TTL), fallback при ошибке LLM, постобработка (strip, лимит 2000 символов)
+- [x] **GigaChat OAuth** — автоматическое получение и кэширование токена (HTTP Basic + form-urlencoded + `RqUID`, потокобезопасно)
+- [x] **Бизнес-логика** — ограниченный in-memory кэш (SHA-256, TTL, LRU-вытеснение, потокобезопасный), fallback при ошибке LLM, постобработка (strip, лимит 2000 символов)
 - [x] **Конфигурация** — переменные окружения через pydantic-settings, никаких хардкодов
 - [x] **Логирование** — стандартный logging, формат `%(asctime)s %(levelname)s %(name)s %(message)s`
-- [x] **Тесты** — 8 тестов pytest: валидация, успешный запрос, кэш, fallback, health
-- [x] **CI (GitHub Actions)** — ruff + pytest на push/PR
+- [x] **Тесты** — pytest: валидация, успешный запрос, реальная логика кэша, fallback, health
+- [x] **CI (GitHub Actions)** — ruff + pytest на push/PR, матрица Python 3.10–3.12
 - [x] **Безопасность** — `.env` в `.gitignore`, `.env.example` без ключей
-- [x] **Типизация** — type hints везде, Python 3.9+
+- [x] **Типизация** — type hints везде, Python 3.10+
 - [x] **Запуск** — `uvicorn main:app --reload`
-
-

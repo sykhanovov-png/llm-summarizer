@@ -8,7 +8,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel, Field, field_validator
 
 from config.settings import get_settings
-from services.summarize_service import summarize
+from services.summarize_service import SummarizeResult, summarize
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +43,7 @@ router = APIRouter()
 
 
 @router.post("/summarize", response_model=SummarizeResponse, status_code=200)
-def summarize_endpoint(payload: SummarizeRequest) -> dict:
+def summarize_endpoint(payload: SummarizeRequest) -> SummarizeResult:
     """Summarize the provided text using an LLM.
 
     The service checks an in-memory cache first. If the text has been
@@ -53,6 +53,4 @@ def summarize_endpoint(payload: SummarizeRequest) -> dict:
     logger.info("Received summarize request (text_length=%d)", len(payload.text))
 
     settings = get_settings()
-    result = summarize(payload.text, ttl=settings.cache_ttl_seconds)
-
-    return result
+    return summarize(payload.text, ttl=settings.cache_ttl_seconds)
